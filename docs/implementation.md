@@ -43,7 +43,8 @@ How the project works, step by step and module by module. Commands are in [usage
 | 3.7 | More seeds: seeds 1 and 2 of PredNet 5 layers, trained, evaluated, and passed over the test set as seed 0 | done |
 | 3.8 | Results: one script makes every figure and table of Phase 3 from the saved runs and passes, the examples of every model, and the summary tables (headline numbers, every seed of the reference model) | done |
 | 4.1 | Blackouts during training: a tenth of the training sequences with a blackout, whose frames are left out of the loss, PredNet 5 layers with three seeds: partly learned, the open loop blackout probe from 6.93 to 1.27 px, no cost on the occlusion cells, slower correction after some surprises (see [Experiments, step 4.1](experiments.md#step-41-blackouts-in-training)) | done |
-| 4.2 to 4.4 | Harder synthetic data: several digits in a scene, several bars, and varied backgrounds | planned |
+| 4.2 | Two digits in a scene: a second digit in every scene (free in training, in view or hidden with the main digit in the cells), the `both_hidden` cells, the `swap` and `count` tuples, the v2 sets, and PredNet 5 layers trained on them with three seeds. Part 1 (generator, sets, training config) coded; the readouts and the analyses of two digits come next (see [Experiments, step 4.2](experiments.md#step-42-two-digits)) | in progress |
+| 4.3 to 4.4 | Harder synthetic data: several bars and varied backgrounds, then the results and the decision point | planned |
 
 ## Conventions
 
@@ -55,7 +56,8 @@ How the project works, step by step and module by module. Commands are in [usage
 
 - `configs/data/base.yaml`: generator settings shared by all splits. Frames of 64 x 96 pixels (height x width), sequences of 40 frames, digits resized to 20x20 with a 10% ink threshold, integer speeds |vx| in {2, 3, 4} and vy in {-2, ..., 2}, 8 fully visible frames before the digit reaches the bar, 4 after it leaves, and no wall bounce in the 2 frames around entry and exit. Visibility thresholds: occluded at most 2% visible ink, visible at least 95%. Occlusion durations k in {2, 4, 6, 8} at speeds {2, 3, 4}, and k = 12 at speeds {2, 3}. Control bars at least 4 px wide. Training mix 30% control, 60% occlusion, 10% hidden bounce, with k drawn with weights proportional to k. Surprises: 12 px vertical offset, a forward jump of half the hidden frames for "early", speed surprises from 2 to 4 and from 4 to 2 px/frame, and 100 placements of A tried per digit before another digit is drawn. Rendering: red digit, mid gray bar (0.5).
 - `configs/data/val_v1.yaml`, `configs/data/test_v1.yaml`, and `configs/data/dev_v1.yaml`: the validation, test, and development sets (next section).
-- `configs/train/<name>.yaml`: one training run. It points to a model config and a data config, and sets the steps, the batch size, the frames per sequence, the seed, the optimizer (learning rate, optional drop and clipping), and the validation (stored set, interval, number of sequences). `loss.digit_weight` sets the weight of the visible digit pixels in the loss (1 for PredNet's own loss). `configs/train/smoke.yaml` is a one minute check of the whole pipeline. `configs/train/pilot_prednet5l_w10.yaml` is the pilot run of the main model: 10k steps of 16 sequences of 40 frames (160,000 new sequences), digit pixels weighted by 10, Adam at 0.001 divided by 10 halfway as in Lotter et al., validation on the whole `val_v1` every 500 steps. `configs/train/pilot_prednet5l.yaml` is the same run with PredNet's own loss, kept to reproduce the first pilot. `configs/train/sweep_<model>.yaml` are the five runs of the training sweep (step 2.10): PredNet 5 layers, 5 layers concat, 4 layers, 3 layers, and the ConvLSTM, with identical settings except the model: seed 0, 15k steps of 16 sequences of 40 frames, digit pixels weighted by 10, Adam at 0.001 divided by 10 at step 10000 (`lr_drop_at: 0.66667`, so that the sudden change seen in the pilot has time to happen before the drop), gradient norm clipped at 1.0, validation on the whole `val_v1` every 500 steps. The clipping was added after PredNet 4 layers with seed 0 diverged (gradient norm 1.3e4 at step 3970); the gradient norm never exceeded 0.31 in the three runs trained before (5 layers, concat, ConvLSTM), so the clip never acted there and their results are those of the current configs (their saved `config.yaml` still says `grad_clip: null`). In the two runs trained with it, it acted once, at step 6705 of PredNet 3 layers (norm 1.77). `configs/train/blackout_prednet5l.yaml` (step 4.1) is the sweep config of PredNet 5 layers with blackouts in training: `data_overrides` changes the data config for the training stream only (here `conditions.train_mix`, 10% of blackouts and the v1 proportions for the rest), and `loss.blackout: masked` leaves the predictions of the blackout frames out of the loss. The run's `config.yaml` keeps the data config itself as `data`, which the readouts and the evaluation use, and the overrides in `train_config`.
+- `configs/data/base_v2.yaml` (step 4.2): the settings of `base.yaml`, unchanged, and a `distractor` section that puts a second digit in every scene: `count: 1`, `min_gap: 2` (empty pixels between the two ink boxes on every frame), `after_reappear: 2` (in the cells, the second digit stays off the bar until 2 frames after the main digit reappears), and the attempts of the placement (see [`distractor.py`](#peekaboodatadistractorpy)). `configs/data/val_v2.yaml`, `test_v2.yaml`, and `dev_v2.yaml` are its sets (next section).
+- `configs/train/<name>.yaml`: one training run. It points to a model config and a data config, and sets the steps, the batch size, the frames per sequence, the seed, the optimizer (learning rate, optional drop and clipping), and the validation (stored set, interval, number of sequences). `loss.digit_weight` sets the weight of the visible digit pixels in the loss (1 for PredNet's own loss). `configs/train/smoke.yaml` is a one minute check of the whole pipeline. `configs/train/pilot_prednet5l_w10.yaml` is the pilot run of the main model: 10k steps of 16 sequences of 40 frames (160,000 new sequences), digit pixels weighted by 10, Adam at 0.001 divided by 10 halfway as in Lotter et al., validation on the whole `val_v1` every 500 steps. `configs/train/pilot_prednet5l.yaml` is the same run with PredNet's own loss, kept to reproduce the first pilot. `configs/train/sweep_<model>.yaml` are the five runs of the training sweep (step 2.10): PredNet 5 layers, 5 layers concat, 4 layers, 3 layers, and the ConvLSTM, with identical settings except the model: seed 0, 15k steps of 16 sequences of 40 frames, digit pixels weighted by 10, Adam at 0.001 divided by 10 at step 10000 (`lr_drop_at: 0.66667`, so that the sudden change seen in the pilot has time to happen before the drop), gradient norm clipped at 1.0, validation on the whole `val_v1` every 500 steps. The clipping was added after PredNet 4 layers with seed 0 diverged (gradient norm 1.3e4 at step 3970); the gradient norm never exceeded 0.31 in the three runs trained before (5 layers, concat, ConvLSTM), so the clip never acted there and their results are those of the current configs (their saved `config.yaml` still says `grad_clip: null`). In the two runs trained with it, it acted once, at step 6705 of PredNet 3 layers (norm 1.77). `configs/train/blackout_prednet5l.yaml` (step 4.1) is the sweep config of PredNet 5 layers with blackouts in training: `data_overrides` changes the data config for the training stream only (here `conditions.train_mix`, 10% of blackouts and the v1 proportions for the rest), and `loss.blackout: masked` leaves the predictions of the blackout frames out of the loss. The run's `config.yaml` keeps the data config itself as `data`, which the readouts and the evaluation use, and the overrides in `train_config`. `configs/train/v2_prednet5l.yaml` (step 4.2) is the sweep config of PredNet 5 layers on the v2 data (`data: configs/data/base_v2.yaml`, validation on `val_v2`), without blackouts.
 
 ## Validation and test sets
 
@@ -79,6 +81,17 @@ Training uses sequences generated on the fly from the training digits. Validatio
 400 sequences per cell give a standard error of about 0.25 px on a mean position error with a spread of 5 px. With 100 tuples per cell, the surprise AUROC has a standard error of about 0.04. On disk, the test set takes about 80 MB, since no frames are stored.
 
 **`dev_v1`** (2220 sequences): every cell of `test_v1` at a tenth of its size (40 sequences per cell, 20 for blackouts, 10 tuples per tuple cell), with the held out digits of the MNIST train file and its own base seed. Every choice of the Phase 3 analyses (windows, thresholds, regions) is fixed on it, so that `test_v1` runs once per analysis, with the choices frozen, and the research questions are never tuned on the test set.
+
+**The v2 sets (step 4.2)** are built from `configs/data/base_v2.yaml`, so every scene holds a second digit, with their own base seeds (11 to 13). `val_v2` (1000 sequences) follows the training mix, with a free second digit. `test_v2` (29400 sequences) holds the cells of `test_v1`, where the second digit is in view while the main one is hidden and comes back, and the cells of two digits:
+
+| Cells | k | Speed (px/frame) | Per cell | Sequences | Purpose |
+| --- | --- | --- | --- | --- | --- |
+| the cells of `test_v1` | as in `test_v1` | as in `test_v1` | as in `test_v1` | 22200 | the v1 questions with a second digit in view |
+| both_hidden | 4, 8 | 2, 3, 4 | 400 | 2400 | both digits behind the bar at once |
+| tuples: swap | 4, 8 | 2, 3, 4 | 100 tuples | 2400 | another digit comes out |
+| tuples: count | 4, 8 | 2, 3, 4 | 100 tuples | 2400 | two digits go in, one comes out |
+
+`dev_v2` (2940 sequences) is `test_v2` at a tenth of its size, with the held out digits of the MNIST train file.
 
 ## Modules
 
@@ -127,6 +140,8 @@ The digits used by the generator. Test sequences only use digits from the MNIST 
 
 `SequenceSpec` is the compact, complete description of one sequence: identity and seed, digit, per frame positions and velocities, whether the digit is present (it disappears after a "vanish" surprise), occluder bar, blackout frames, condition, k and speed, event frames (entry, onset, expected and actual reappearance, exit), analysis window, and for surprises the splice frame, tuple id, and role (A, B, AB, BA). Rendering a spec is deterministic, so test sets can be stored as specs. `metadata()` gives a flat row for a metadata table, and `to_dict()` and `from_dict()` convert to and from JSON.
 
+A spec may also hold a second digit (step 4.2): `other_digit_index` (-1 for none), its MNIST index, label, and ink size, its positions and velocities per frame, and `other_rule`, the rule it was placed under. The main digit of a swap is drawn with `switch_digit_index` from `switch_frame` on (`switch_frame` -1 for none). The defaults leave the v1 specs unchanged, and the lines written before step 4.2 read back the same. `has_other` and `has_switch` say whether a spec has them.
+
 #### `peekaboo/data/trajectory.py`
 
 Integer motion of the digit, with bounces off the frame borders. Positions are the top left corner of the tight ink sprite, so the ink itself touches the border when it bounces.
@@ -158,6 +173,14 @@ The occluder is a full height vertical gray bar, drawn on top of the digit. This
 
 **Why the frames are 96 px wide.** Along x, the digit needs room to approach the bar, to cross it, and to leave it. With ink width w, speed v, and occlusion duration k, the budget is about (k + 4.5) x v <= frame width - 3w. At 64 px, the widest digits could not be hidden for more than 1 frame at 4 px/frame, and the bar would sit almost always at the same place. At 96 px, every digit fits every cell of the grid except the widest ones (16 px, about 1% of digits) at k = 8 with v = 4 and at k = 12.
 
+#### `peekaboo/data/scene.py`
+
+The sprites of one scene (step 4.2). `SceneSprites` holds the main digit's sprite, the one it turns into at a switch, and the second digit's; `scene_sprites(spec, sprite_of)` gathers them from a pool (`DigitPool.sprite`) or a stored set. The rendering, the truth, and the validation take a scene, or a plain sprite for a spec with one digit, so the v1 code works as before; a spec with a second digit or a switch given a plain sprite raises an error instead of being drawn incomplete. Also the geometry they share: the main digit's visible fraction with the sprite of each frame, the second digit's, and the gap in pixels between the two ink boxes on every frame (`digit_gaps`, on one axis or the larger of the two).
+
+#### `peekaboo/data/distractor.py`
+
+The second digit of the v2 scenes (step 4.2). The main digit is placed first, exactly as in v1, and the second digit is drawn around it by rejection: another digit of the split with another label, a trajectory at the training speeds built from an anchor frame, kept if it keeps its rule. Under every rule, the two ink boxes are at least `min_gap` pixels apart on every frame and their x ranges are apart on the first frame. The rules: `free` (the sequences drawn from the training mix), `visible` (the cells: fully off the bar from the main digit's onset to `after_reappear` frames after its latest reappearance, over every sequence that shares the digit), and `hidden` (the `both_hidden` cells and the `count` tuples: fully hidden on one of given frames, in one pass behind the bar that starts after the first frame and ends before the last, with no bounce on x while covered). The anchor is drawn where the rule can hold: off the bar for `visible`, under it for `hidden`. `place_distractor` returns the spec fields, and raises `RuntimeError` after `max_digit_draws` digits, so that the main digit is placed again.
+
 #### `peekaboo/data/conditions.py`
 
 Turns placements into complete sequence specs, one per condition:
@@ -177,6 +200,8 @@ Why the control uses a narrow bar: at 2 to 4 px/frame for 40 frames, the digit s
 - `spec_visible_fraction(spec, sprite)`: visible ink fraction per frame, 0 when the digit is absent or during a blackout.
 
 Each spec records the key frames of its event (entry, onset, expected and actual reappearance, exit) and its **analysis window** (8 frames before entry to 4 frames after exit). Metrics are computed inside this window. The digit may meet the bar again outside it: about a third of the occlusion sequences contain a second full occlusion there. The ground truth labels those frames as "other" episodes (see `truth.py`), so metrics can leave them out.
+
+With a second digit in the data config (step 4.2), `sample_spec` adds it once the main digit is placed (`add_distractor`): under the free rule when the condition is drawn from the training mix, the hidden rule for `both_hidden`, and the visible rule otherwise; if no second digit fits, another main digit is drawn. `both_hidden` (in `TWO_DIGIT_CONDITIONS`, apart from the v1 `CONDITIONS`) places the main digit as an occlusion, and needs a second digit.
 
 #### `peekaboo/data/splicing.py`
 
@@ -204,6 +229,8 @@ B must move at a **training speed** (2, 3, or 4 px/frame). B is the matched cont
 
 - `sample_surprise_tuple(pool, settings, split, index, base_seed, kind, k, speed)`: one tuple, fully determined by its arguments. `tuple.specs()` returns A, B, AB, BA. Each spec carries `tuple_id`, `tuple_role`, and `surprise_frame` (the splice frame).
 
+Two kinds of step 4.2 (`TWO_DIGIT_SURPRISES`, after the v1 `SURPRISES` in `TUPLE_KINDS`). `swap`: B is drawn with another digit of another label, from A's velocity at the splice and the top left corner that puts its centroid on A's (to the nearest pixel); B must be hidden on the frame before the splice and on the splice frame, as for every kind, and AB and BA switch digits at the splice (`switch_frame`). `count`: built as a vanish (B has no main digit, AB loses it at the splice, BA gains it, with surprise type `count_appear`), in a scene where the second digit is hidden at the splice frame; it needs a second digit. With a second digit in the data config, the four sequences of a tuple share one (`add_tuple_distractor`): hidden at the splice for `count`, under the visible rule over the four otherwise.
+
 #### `peekaboo/data/render.py`
 
 Turns a spec into pixels. Frames are 64 x 96, stored as uint8.
@@ -215,6 +242,8 @@ Turns a spec into pixels. Frames are 64 x 96, stored as uint8.
 - `measure_from_pixels(rendered)`: the visible fraction and both centers measured on the pixels, used to check the exact ground truth.
 
 The observed frames and the masks are rebuilt exactly from the amodal frames and the spec, and the amodal frames from the spec and the sprite. Stored datasets therefore keep no frames at all (see `store.py`).
+
+A scene with a second digit (step 4.2) has amodal frames for each digit: `render_amodal` draws the main digit (with its switch sprite from the switch frame on) and `render_other` the second digit. `compose_observed` draws both in the same color (they never touch) and needs the second digit's frames for a spec that has one. `RenderedSequence` then also holds `other_amodal` and `other_truth`, and `measure_from_pixels` measures the second digit too (keys prefixed with `other_`).
 
 #### `peekaboo/data/truth.py`
 
@@ -229,6 +258,8 @@ The ground truth of every frame, computed exactly from the spec and the sprite, 
 - `in_window`: whether the frame is inside the analysis window.
 
 `sequence_summary(truth)` gives per sequence counts: the measured k of the main event, the number of other contacts and other full occlusions, and the number of other contact frames inside the window, which must be 0.
+
+`compute_truth` takes the sprites of a scene, and uses the switch sprite from the switch frame on (step 4.2). `compute_other_truth` gives the second digit's truth with the same fields (always present, episode none). `other_summary` counts its occluded frames, in the window, and together with the main digit, for the metadata of a stored set.
 
 #### `peekaboo/data/dataset.py`
 
@@ -251,6 +282,8 @@ PyTorch datasets. Every sample is a dictionary of tensors with the same keys, wh
 - `IndexRangeSampler(start, count)` and `make_loader(dataset, batch_size, start, count, num_workers)`: a loader over indices `[start, start + count)`. Training step `s` with batch size `b` can start at `s * b`, so every sample is new and the order is reproducible. Workers always use spawn, the macOS default, so what works on the Mac also works on the cluster.
 - `prepare_batch(batch, device)`: moves a batch to the device and turns the frames (and the amodal and unblacked frames) into float32 in [0, 1] there. Frames stay uint8 until then, which makes worker transfers four times smaller.
 
+A scene with a second digit (step 4.2) adds `other_center`, `other_modal_center`, `other_velocity`, `other_visible_fraction`, and `other_state` to a sample, and `other_amodal` with `include_amodal` (scaled by `prepare_batch` as `amodal`). The names of step 4.2 come last in `CONDITION_NAMES` and `SURPRISE_NAMES`, so the v1 codes keep their values.
+
 #### `peekaboo/data/store.py`
 
 Validation and test sets as small folders under `data/datasets/<name>/`:
@@ -267,6 +300,8 @@ Validation and test sets as small folders under `data/datasets/<name>/`:
 
 - `write_dataset(directory, specs, pool, render_settings, thresholds, info, overwrite=False)`: writes a set. It builds the folder next to its destination and moves it in place only when complete, so an interrupted write never leaves a half written set.
 - `StoredDataset(directory)`: reads a set and returns the same samples as `OnTheFlyDataset` for the same specs. `verify(i)` checks the checksums of sequence `i`, and `metadata` is the table as a pandas DataFrame.
+
+A set of two digit scenes (step 4.2) also stores the second digit's truth (`other_*` keys of `truth.npz`) and sprite, and its metadata holds `other_occluded_frames`, `other_occluded_in_window`, `both_occluded_frames`, and `digit_min_gap`; the observed checksum covers both digits. A set holds scenes with one digit or with two, not both. The v1 sets read as before.
 
 #### `peekaboo/data/validate.py`
 
@@ -292,6 +327,8 @@ The report also gives the number of sequences per condition and per cell, the sh
 - `validate_stored(dataset, settings, forbidden_digits)`: the same on a stored set, including its stored truth and checksums.
 - `training_digits(val_size, holdout_seed)`: the MNIST indices of the training split, forbidden in validation sets.
 - `format_report(report)`: the report as text, as printed by the scripts.
+
+For scenes with a second digit (step 4.2), `render_matches_truth` and `stored_truth` cover its truth too, `holdout` its digit and the swap digit, and three checks are added: `digits_apart` (no shared pixel, the minimum gap on every frame, x ranges apart on the first frame), `second_digit_rule` (in view from the main digit's onset to `after_reappear` frames after its reappearance under the visible rule; hidden on a required frame in one clean pass under the hidden rule), and `distinct_digits` (the main digit, its swap, and the second digit have different labels). `exact_k` covers `both_hidden`.
 
 #### `peekaboo/data/build.py`
 
@@ -664,8 +701,10 @@ peekaboo/           the package
     trajectory.py   bouncing integer trajectories from an anchor frame
     spec.py         SequenceSpec, the description of one sequence
     occluder.py     visible fractions and the placement solvers
-    conditions.py   control, occlusion, hidden bounce, blackout
-    splicing.py     PLATO style surprise tuples
+    scene.py        the sprites of a scene, and its shared geometry (step 4.2)
+    distractor.py   the second digit of the v2 scenes (step 4.2)
+    conditions.py   control, occlusion, hidden bounce, blackout, both hidden
+    splicing.py     PLATO style surprise tuples, with swap and count (step 4.2)
     render.py       observed and amodal frames, masks
     truth.py        exact per frame ground truth
     dataset.py      on the fly dataset, sampler, loader
@@ -748,6 +787,8 @@ configs/            one config file per experiment
   data/val_v1.yaml  validation set
   data/test_v1.yaml test set
   data/dev_v1.yaml  development set (Phase 3)
+  data/base_v2.yaml  generator settings of the v2 data: a second digit (step 4.2)
+  data/val_v2.yaml, data/test_v2.yaml, data/dev_v2.yaml  the v2 sets (step 4.2)
   models/prednet_5l.yaml  PredNet, 5 layers
   models/prednet_4l.yaml  PredNet, 4 layers (depth ablation)
   models/prednet_3l.yaml  PredNet, 3 layers (depth ablation)
@@ -757,6 +798,8 @@ configs/            one config file per experiment
   train/pilot_prednet5l_w10.yaml  pilot run of PredNet 5 layers, weighted loss
   train/pilot_prednet5l.yaml  first pilot, PredNet's own loss (failed)
   train/sweep_*.yaml  the five runs of the training sweep (step 2.10)
+  train/blackout_prednet5l.yaml  PredNet 5 layers with blackouts in training (step 4.1)
+  train/v2_prednet5l.yaml  PredNet 5 layers on the v2 data (step 4.2)
 tests/              unit tests (pytest)
 docs/               documentation
   implementation.md how the code works, module by module

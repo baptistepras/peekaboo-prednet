@@ -1,0 +1,20 @@
+# Development set of the v2 data (step 4.2): the cells of test_v2 at a tenth of their size, with the held out
+# validation digits. Every analysis choice of step 4.2 is fixed on it; test_v2 then runs once with the same choices.
+name: dev_v2
+split: val                   # digits: the 5000 held out digits of the MNIST train file, never trained on
+base_seed: 13                # val_v2 uses 11, test_v2 uses 12
+generator: configs/data/base_v2.yaml
+
+sequences:
+  - {condition: occlusion, k: [2, 4, 6, 8], speed: [2, 3, 4], n: 40}
+  - {condition: occlusion, k: 12, speed: [2, 3], n: 40}
+  - {condition: control, speed: [2, 3, 4], n: 40}
+  - {condition: hidden_bounce, k: [4, 8], speed: [2, 3, 4], n: 40}
+  - {condition: blackout, k: [2, 4, 8], speed: [2, 3, 4], n: 20}
+  - {condition: both_hidden, k: [4, 8], speed: [2, 3, 4], n: 40}
+
+tuples:
+  - {kind: [direction, offset, early, vanish], k: [4, 8], speed: [2, 3, 4], n: 10}
+  - {kind: speed_fast, k: [4, 8], speed: 2, n: 10}
+  - {kind: speed_slow, k: [4, 8], speed: 4, n: 10}
+  - {kind: [swap, count], k: [4, 8], speed: [2, 3, 4], n: 10}

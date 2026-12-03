@@ -1,0 +1,25 @@
+# Test set of the v2 data (step 4.2): the cells of test_v1, each scene with a second digit in view while the main digit
+# is hidden and comes back, plus the cells of two digits: both hidden behind the bar at once, the identity swap, and
+# the count violation. Digits of the MNIST test file (unseen shapes). A tuple is four sequences (A, B, AB, BA).
+name: test_v2
+split: test
+base_seed: 12
+generator: configs/data/base_v2.yaml
+
+sequences:
+  # the cells of test_v1
+  - {condition: occlusion, k: [2, 4, 6, 8], speed: [2, 3, 4], n: 400}
+  - {condition: occlusion, k: 12, speed: [2, 3], n: 400}
+  - {condition: control, speed: [2, 3, 4], n: 400}
+  - {condition: hidden_bounce, k: [4, 8], speed: [2, 3, 4], n: 400}
+  - {condition: blackout, k: [2, 4, 8], speed: [2, 3, 4], n: 200}
+  # two digits: the second one is also fully hidden on at least one of the main digit's hidden frames
+  - {condition: both_hidden, k: [4, 8], speed: [2, 3, 4], n: 400}
+
+tuples:
+  # the tuples of test_v1
+  - {kind: [direction, offset, early, vanish], k: [4, 8], speed: [2, 3, 4], n: 100}
+  - {kind: speed_fast, k: [4, 8], speed: 2, n: 100}
+  - {kind: speed_slow, k: [4, 8], speed: 4, n: 100}
+  # which digit is hidden: another digit comes out (swap), or one of two hidden digits does not come out (count)
+  - {kind: [swap, count], k: [4, 8], speed: [2, 3, 4], n: 100}

@@ -1,24 +1,30 @@
-"""Sequence conditions (control, occlusion, hidden bounce, blackout) and their conversion into SequenceSpecs.
+"""Sequence conditions (control, occlusion, hidden bounce, blackout, both hidden) and their conversion into specs.
 
 - control: the bar is narrower than the digit, which passes behind it without ever being fully hidden (k = 0).
 - occlusion: the digit crosses behind the bar and is fully hidden for exactly k frames.
 - hidden_bounce: the bar stands against a wall; the digit bounces off the wall while hidden and comes back out.
 - blackout: a control sequence whose frames are all set to zero for k frames at the most covered frame.
-Surprise sequences are built from occlusion sequences in peekaboo.data.splicing.
+- both_hidden (step 4.2, scenes with a second digit): an occlusion where the second digit is also fully hidden behind
+  the bar on at least one of the main digit's hidden frames.
+Surprise sequences are built from occlusion sequences in peekaboo.data.splicing. With a `distractor` section in the
+data config (step 4.2), every sequence also gets a second digit (peekaboo.data.distractor): under the free rule when
+its condition is drawn from the training mix, the hidden rule for both_hidden, and the visible rule otherwise.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
 
+from peekaboo.data.distractor import DistractorSettings, place_distractor
 from peekaboo.data.mnist_pool import DigitPool
 from peekaboo.data.occluder import (FULLY_VISIBLE, CrossingSettings, OcclusionPlan, column_ink, plan_contact,
                                     plan_crossing, plan_hidden_bounce, visible_fraction)
 from peekaboo.data.spec import SequenceSpec
 from peekaboo.seeding import derive_seed
 
-CONDITIONS = ("control", "occlusion", "hidden_bounce", "blackout")
+CONDITIONS = ("control", "occlusion", "hidden_bounce", "blackout")  # the conditions of a scene with one digit
+TWO_DIGIT_CONDITIONS = ("both_hidden",)  # the conditions that need a second digit (step 4.2)
 
 
 @dataclass(frozen=True)
@@ -33,6 +39,7 @@ class GeneratorSettings:
     early_fraction: float
     max_digit_draws: int = 20
     tuple_attempts: int = 100  # placements of A tried per digit when building a surprise tuple
+    distractor: DistractorSettings = field(default_factory=DistractorSettings)  # the second digit (step 4.2)
 
     @classmethod
     def from_config(cls, config: dict[str, Any]) -> "GeneratorSettings":
@@ -44,14 +51,17 @@ class GeneratorSettings:
                    k_weights={int(k): float(w) for k, w in conditions["k_weights"].items()},
                    offset_px=int(surprises["offset_px"]), early_fraction=float(surprises["early_fraction"]),
                    max_digit_draws=int(conditions["max_digit_draws"]),
-                   tuple_attempts=int(surprises.get("max_attempts", 100)))
+                   tuple_attempts=int(surprises.get("max_attempts", 100)),
+                   distractor=DistractorSettings.from_config(config))
 
 
 def plan_condition(rng: np.random.Generator, sprite: np.ndarray, condition: str, k: int, speed: int,
                    settings: GeneratorSettings) -> tuple[OcclusionPlan, tuple[int, ...]]:
     """Place one sequence of the given condition. Returns the plan and the blackout frames (empty if none)."""
     cs = settings.crossing
-    if condition == "occlusion":
+    if condition in TWO_DIGIT_CONDITIONS and not settings.distractor.count:
+        raise ValueError(f"'{condition}' needs a second digit: a data config with a distractor section")
+    if condition in ("occlusion", "both_hidden"):
         return plan_crossing(rng, sprite, k, cs, speeds=[speed]), ()
     if condition == "hidden_bounce":
         return plan_hidden_bounce(rng, sprite, k, cs, speeds=[speed]), ()
@@ -67,7 +77,7 @@ def plan_condition(rng: np.random.Generator, sprite: np.ndarray, condition: str,
             if window_end <= cs.seq_len - 1 and (plan.fractions[exit_frame + 1:window_end + 1] >= FULLY_VISIBLE).all():
                 return plan, tuple(range(start, start + k))
         raise RuntimeError(f"No blackout placement with k={k}, speed={speed}.")
-    raise ValueError(f"Unknown condition '{condition}', expected one of {CONDITIONS}.")
+    raise ValueError(f"Unknown condition '{condition}', expected one of {CONDITIONS + TWO_DIGIT_CONDITIONS}.")
 
 
 def make_spec(pool: DigitPool, digit: int, identity: dict[str, Any], positions: np.ndarray, velocities: np.ndarray,
@@ -101,6 +111,22 @@ def spec_from_plan(pool: DigitPool, digit: int, identity: dict[str, Any], plan: 
                      extra={"attempts": plan.attempts}, **fields)
 
 
+def add_distractor(rng: np.random.Generator, pool: DigitPool, spec: SequenceSpec, settings: GeneratorSettings,
+                   drawn: bool) -> SequenceSpec:
+    """The spec with a second digit, under the rule of its condition (`drawn`: the condition came from the training
+    mix); unchanged for a data config without one. Raises RuntimeError if no second digit fits."""
+    if not settings.distractor.count:
+        return spec
+    hide = ()
+    if spec.condition == "both_hidden":
+        rule, hide = "hidden", tuple(range(spec.onset_frame, spec.onset_frame + spec.k_target))
+    else:
+        rule = "free" if drawn else "visible"
+    fields = place_distractor(rng, pool, [spec], rule, settings.crossing, settings.x_speeds, settings.distractor,
+                              hide)
+    return replace(spec, **fields)
+
+
 def identity_of(split: str, index: int, seed: int, settings: GeneratorSettings) -> dict[str, Any]:
     """Return the identity fields shared by every spec of one sequence."""
     cs = settings.crossing
@@ -117,6 +143,7 @@ def sample_spec(pool: DigitPool, settings: GeneratorSettings, split: str, index:
     """
     seed = derive_seed(base_seed, split, index)
     rng = np.random.default_rng(seed)
+    drawn = condition is None
     if condition is None:
         names = list(settings.train_mix)
         probs = np.array([settings.train_mix[n] for n in names])
@@ -136,15 +163,16 @@ def sample_spec(pool: DigitPool, settings: GeneratorSettings, split: str, index:
         digit = pool.sample(rng)
         try:
             plan, blackout = plan_condition(rng, pool.sprite(digit), condition, k, speed, settings)
+            spec = spec_from_plan(pool, digit, identity, plan, condition, k, settings, blackout)
+            return add_distractor(rng, pool, spec, settings, drawn)
         except RuntimeError:
             continue
-        return spec_from_plan(pool, digit, identity, plan, condition, k, settings, blackout)
     raise RuntimeError(f"Could not place a '{condition}' sequence with k={k}, speed={speed} "
                        f"after {settings.max_digit_draws} digits.")
 
 
 def spec_visible_fraction(spec: SequenceSpec, sprite: np.ndarray) -> np.ndarray:
-    """Return the fraction of the digit's ink that is visible on screen, per frame.
+    """Return the fraction of the main digit's ink that is visible on screen, per frame (a spec without a switch).
 
     It is 0 where the digit is absent (after a vanish) or during a blackout.
     """

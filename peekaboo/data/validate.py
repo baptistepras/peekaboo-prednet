@@ -3,7 +3,9 @@
 The checks follow section 6.6 of the plan (center against amodal centroid, exactly k hidden frames, surprises only
 while hidden, occluded frame shares, determinism) plus identical splice frames, clean motion around the event,
 held out digits, and the integrity of stored sets. A Validator takes sequences one by one, so any dataset size fits
-in memory, and surprise tuples are checked as soon as their four sequences have been seen.
+in memory, and surprise tuples are checked as soon as their four sequences have been seen. Scenes with a second digit
+(step 4.2) are checked for that digit too: its pixels against its truth, the gap between the digits, its rule, and
+distinct labels.
 """
 
 from collections import Counter, defaultdict
@@ -13,10 +15,12 @@ from typing import Any
 import numpy as np
 
 from peekaboo.data.conditions import GeneratorSettings
-from peekaboo.data.dataset import TRUTH_KEYS, truth_arrays
+from peekaboo.data.dataset import truth_arrays
+from peekaboo.data.distractor import protected_frames
 from peekaboo.data.mnist_pool import split_indices
-from peekaboo.data.occluder import FULLY_VISIBLE, STATE_OCCLUDED, column_ink, visible_fraction
-from peekaboo.data.render import RenderSettings, bar_columns, measure_from_pixels, render_sequence
+from peekaboo.data.occluder import FULLY_VISIBLE, STATE_OCCLUDED, find_crossing
+from peekaboo.data.render import RenderedSequence, RenderSettings, bar_columns, measure_from_pixels, render_sequence
+from peekaboo.data.scene import SceneSprites, as_scene, digit_gaps, main_bar_fraction, other_bar_fraction, scene_sprites
 from peekaboo.data.spec import SequenceSpec
 from peekaboo.data.store import StoredDataset, frames_checksum
 from peekaboo.data.truth import EPISODE_MAIN, STATE_ABSENT, runs, sequence_summary
@@ -35,6 +39,10 @@ CHECKS = {
     "stored_truth": "stored ground truth equals the truth recomputed from the spec",
     "checksums": "frames render exactly as when the dataset was written",
     "determinism": "the same seed and index give the same sequence",
+    "digits_apart": "the two digits never share a pixel, keep the minimum gap, and start with x ranges apart",
+    "second_digit_rule": "the second digit is in view while the main one is hidden and comes back (visible rule), or "
+                         "hidden on a required frame in one clean pass behind the bar (hidden rule)",
+    "distinct_digits": "the digits of a scene (the main one, its swap, and the second one) have different labels",
 }
 TOLERANCE_PX = 1e-4  # stored truth is float32
 
@@ -106,19 +114,24 @@ class Validator:
         self.report = ValidationReport()
         self._tuples: dict[tuple[int, int], dict[str, tuple[int, SequenceSpec, np.ndarray]]] = {}
 
-    def add(self, position: int, spec: SequenceSpec, sprite: np.ndarray,
+    def add(self, position: int, spec: SequenceSpec, sprite: SceneSprites | np.ndarray,
             stored_truth: dict[str, np.ndarray] | None = None, stored_checksums: tuple[int, int] | None = None) -> None:
-        """Render one sequence and run every check that applies to it."""
+        """Render one sequence and run every check that applies to it (`sprite`: the sprites of its scene, or the
+        sprite of its only digit)."""
         cs = self.settings.crossing
         rep = self.report
-        rendered = render_sequence(spec, sprite, self.render_settings, cs.thresholds)
+        scene = as_scene(spec, sprite)
+        rendered = render_sequence(spec, scene, self.render_settings, cs.thresholds)
         truth = rendered.truth
 
         # pixels against the exact truth, which includes the center against the amodal centroid
         measured = measure_from_pixels(rendered)
+        compared = [(key, getattr(truth, key)) for key in ("visible_fraction", "center", "modal_center")]
+        if rendered.other_truth is not None:
+            compared += [(f"other_{key}", getattr(rendered.other_truth, key))
+                         for key in ("visible_fraction", "center", "modal_center")]
         rep.record("render_matches_truth", position,
-                   all(_max_error(measured[key], getattr(truth, key)) < 1e-9
-                       for key in ("visible_fraction", "center", "modal_center")))
+                   all(_max_error(measured[key], value) < 1e-9 for key, value in compared))
 
         # colors
         obs, under_bar = rendered.observed, bar_columns(spec)
@@ -129,8 +142,7 @@ class Validator:
                         and (obs[shown][:, :, ~under_bar, 1:] == 0).all()))
 
         # analysis window, judged on the bar alone (blackout frames may fall in the post frames)
-        bar_visible = visible_fraction(column_ink(sprite), spec.positions[:, 1], spec.bar_left,
-                                       spec.bar_width) >= FULLY_VISIBLE
+        bar_visible = main_bar_fraction(spec, scene) >= FULLY_VISIBLE
         summary = sequence_summary(truth)
         if spec.window_start >= 0:
             clean = summary["other_frames_in_window"] == 0
@@ -141,7 +153,7 @@ class Validator:
             rep.record("window_clean", position, clean)
 
         # exactly k occluded frames in the main event
-        if spec.condition in ("occlusion", "hidden_bounce"):
+        if spec.condition in ("occlusion", "hidden_bounce", "both_hidden"):
             hidden = runs((truth.state == STATE_OCCLUDED) & (truth.episode == EPISODE_MAIN))
             rep.record("exact_k", position, hidden == [(spec.onset_frame, spec.onset_frame + spec.k_target - 1)])
 
@@ -167,12 +179,21 @@ class Validator:
         if spec.tuple_role != "none":
             self._add_to_tuple(position, spec, obs)
 
+        if spec.has_other:
+            self._check_second_digit(position, spec, scene, rendered)
+        labels = [spec.label] + ([spec.switch_label] if spec.has_switch else []) + \
+            ([spec.other_label] if spec.has_other else [])
+        if len(labels) > 1:
+            rep.record("distinct_digits", position, len(set(labels)) == len(labels))
+
         if self.forbidden is not None:
-            rep.record("holdout", position, spec.mnist_index not in self.forbidden)
+            used = [spec.mnist_index] + ([spec.switch_mnist_index] if spec.has_switch else []) + \
+                ([spec.other_mnist_index] if spec.has_other else [])
+            rep.record("holdout", position, not any(index in self.forbidden for index in used))
         if stored_truth is not None:
-            recomputed = truth_arrays(truth)
-            rep.record("stored_truth", position,
-                       all(_max_error(stored_truth[key], recomputed[key]) <= TOLERANCE_PX for key in TRUTH_KEYS))
+            recomputed = truth_arrays(truth, rendered.other_truth)
+            rep.record("stored_truth", position, set(stored_truth) == set(recomputed) and all(
+                _max_error(stored_truth[key], recomputed[key]) <= TOLERANCE_PX for key in recomputed))
         if stored_checksums is not None:
             rep.record("checksums", position,
                        (frames_checksum(rendered.amodal), frames_checksum(obs)) == tuple(stored_checksums))
@@ -183,6 +204,27 @@ class Validator:
         rep.occluded_share[spec.condition].append(float(np.mean(truth.state == STATE_OCCLUDED)))
         if summary["other_occlusions"] > 0:
             rep.other_occlusions[spec.condition] += 1
+
+    def _check_second_digit(self, position: int, spec: SequenceSpec, scene: SceneSprites,
+                            rendered: RenderedSequence) -> None:
+        """The checks of a scene with a second digit: apart from the main one, and its rule."""
+        cs, ds = self.settings.crossing, self.settings.distractor
+        shared = ((rendered.amodal > 0) & (rendered.other_amodal > 0)).any()
+        gaps = digit_gaps(spec, scene)
+        self.report.record("digits_apart", position, bool(not shared and gaps.min() >= ds.min_gap
+                                                          and digit_gaps(spec, scene, axis=1)[0] >= ds.min_gap))
+        fractions = other_bar_fraction(spec, scene)
+        if spec.other_rule == "visible" and spec.onset_frame >= 0:
+            first, last = protected_frames([spec], ds.after_reappear)
+            self.report.record("second_digit_rule", position, bool((fractions[first:last + 1] >= FULLY_VISIBLE).all()))
+        elif spec.other_rule == "hidden":
+            frames = ((spec.surprise_frame,) if spec.tuple_role != "none"
+                      else tuple(range(spec.onset_frame, spec.onset_frame + spec.k_target)))
+            hidden = [t for t in frames if fractions[t] <= cs.thresholds.occluded_max]
+            event = find_crossing(fractions, cs.thresholds, frame=hidden[0]) if hidden else None
+            clean = (event is not None and event.entry_frame >= 1
+                     and not _sign_flips(spec.other_velocities[:, 1], event.entry_frame, event.exit_frame, -1))
+            self.report.record("second_digit_rule", position, bool(clean))
 
     def _add_to_tuple(self, position: int, spec: SequenceSpec, observed: np.ndarray) -> None:
         """Collect the members of a surprise tuple and check the splices once all four are there."""
@@ -242,7 +284,7 @@ def validate_stored(dataset: StoredDataset, settings: GeneratorSettings,
     validator = Validator(settings, dataset.render_settings, forbidden_digits)
     for i, spec in enumerate(dataset.specs):
         row = dataset.metadata.iloc[i]
-        validator.add(i, spec, dataset.sprites[spec.digit_index],
+        validator.add(i, spec, scene_sprites(spec, dataset.sprites.__getitem__),
                       stored_truth={key: values[i] for key, values in dataset.truth.items()},
                       stored_checksums=(int(row["amodal_crc32"]), int(row["observed_crc32"])))
     return validator.finish()

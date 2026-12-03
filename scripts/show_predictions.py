@@ -17,6 +17,7 @@ import torch
 from peekaboo.data.dataset import CONDITION_NAMES, prepare_batch
 from peekaboo.data.occluder import VisibilityThresholds
 from peekaboo.data.render import render_sequence
+from peekaboo.data.scene import scene_sprites
 from peekaboo.data.store import StoredDataset
 from peekaboo.device import describe_device, get_device
 from peekaboo.eval.next_frame import MIN_CONTEXT
@@ -102,7 +103,8 @@ def main() -> int:
     renders, labels, saved = [], [], []
     for i, index in enumerate(picks):
         spec = dataset.specs[index]
-        rendered = render_sequence(spec, dataset.sprites[spec.digit_index], dataset.render_settings, thresholds)
+        rendered = render_sequence(spec, scene_sprites(spec, dataset.sprites.__getitem__), dataset.render_settings,
+                                   thresholds)
         renders.append(rendered)
         # frames 1 and later: frame 0 is predicted before any input
         model_mse = float(((predictions[i, 1:] - frames[i, 1:]) ** 2).mean())

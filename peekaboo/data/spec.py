@@ -1,11 +1,18 @@
-"""SequenceSpec: the complete, compact description of one sequence. Rendering a spec is fully deterministic."""
+"""SequenceSpec: the complete, compact description of one sequence. Rendering a spec is fully deterministic.
+
+The main digit is the one the sequence is built around (its crossing, its surprise). From step 4.2 on, a spec may also
+hold a second digit (the `other_` fields, see peekaboo/data/distractor.py), and the main digit of an identity swap is
+drawn with another digit of the pool from `switch_frame` on. The v1 specs have neither, and their defaults leave them
+unchanged.
+"""
 
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any
 
 import numpy as np
 
-_ARRAY_FIELDS = ("positions", "velocities", "digit_present")
+_ARRAY_FIELDS = ("positions", "velocities", "digit_present", "other_positions", "other_velocities")
+_PAIR_FIELDS = ("positions", "velocities", "other_positions", "other_velocities")  # (seq_len, 2) arrays
 
 
 @dataclass(frozen=True)
@@ -53,6 +60,30 @@ class SequenceSpec:
     tuple_id: int = -1                 # links the four sequences of one surprise tuple
     tuple_role: str = "none"           # "A", "B" (possible), "AB", "BA" (impossible)
     extra: dict[str, Any] = field(default_factory=dict)  # condition specific parameters
+    # second digit (step 4.2), drawn in the same color; other_digit_index -1 means none (the v1 scenes)
+    other_digit_index: int = -1
+    other_mnist_index: int = -1
+    other_label: int = -1
+    other_ink_height: int = 0
+    other_ink_width: int = 0
+    other_positions: np.ndarray = field(default_factory=lambda: np.zeros((0, 2), dtype=np.int64))
+    other_velocities: np.ndarray = field(default_factory=lambda: np.zeros((0, 2), dtype=np.int64))
+    other_rule: str = "none"           # "free", "visible", or "hidden" (peekaboo/data/distractor.py)
+    # identity swap (step 4.2): from switch_frame on, the main digit is drawn with digit switch_digit_index of the pool
+    switch_digit_index: int = -1
+    switch_mnist_index: int = -1
+    switch_label: int = -1
+    switch_frame: int = -1
+
+    @property
+    def has_other(self) -> bool:
+        """True if the scene holds a second digit."""
+        return self.other_digit_index >= 0
+
+    @property
+    def has_switch(self) -> bool:
+        """True if the main digit is drawn with another digit from switch_frame on."""
+        return self.switch_frame >= 0
 
     def metadata(self) -> dict[str, Any]:
         """Return the scalar fields as a flat dictionary, for one row of a metadata table."""
@@ -74,8 +105,8 @@ class SequenceSpec:
     def from_dict(cls, data: dict[str, Any]) -> "SequenceSpec":
         """Rebuild a spec from the output of to_dict."""
         data = dict(data)
-        data["positions"] = np.asarray(data["positions"], dtype=np.int64).reshape(-1, 2)
-        data["velocities"] = np.asarray(data["velocities"], dtype=np.int64).reshape(-1, 2)
+        for name in _PAIR_FIELDS:  # the second digit's arrays are missing from the v1 files
+            data[name] = np.asarray(data.get(name, []), dtype=np.int64).reshape(-1, 2)
         data["digit_present"] = np.asarray(data["digit_present"], dtype=bool)
         data["blackout_frames"] = tuple(int(t) for t in data.get("blackout_frames", ()))
         return cls(**data)

@@ -1,4 +1,7 @@
-"""Validate a stored dataset (--data) or a sample of the on the fly stream (--stream), and print a check report."""
+"""Validate a stored dataset (--data) or a sample of the on the fly stream (--stream), and print a check report.
+
+With a generator config that has a second digit (configs/data/base_v2.yaml, step 4.2), the stream sample also holds
+tuples of the swap and count kinds."""
 
 import argparse
 import json
@@ -10,7 +13,8 @@ from peekaboo.data.conditions import GeneratorSettings
 from peekaboo.data.dataset import OnTheFlyDataset
 from peekaboo.data.mnist_pool import build_digit_pool
 from peekaboo.data.render import RenderSettings
-from peekaboo.data.splicing import SURPRISES, sample_surprise_tuple, surprise_speeds
+from peekaboo.data.scene import scene_sprites
+from peekaboo.data.splicing import SURPRISES, TUPLE_KINDS, sample_surprise_tuple, surprise_speeds
 from peekaboo.data.store import StoredDataset
 from peekaboo.data.validate import Validator, format_report, training_digits, validate_stored
 from peekaboo.paths import CONFIGS_DIR
@@ -55,14 +59,14 @@ def main() -> int:
         for i in range(args.n):
             spec = stream.spec(i)
             validator.report.record("determinism", position, stream.spec(i) == spec)
-            validator.add(position, spec, pool.sprite(spec.digit_index))
+            validator.add(position, spec, scene_sprites(spec, pool.sprite))
             position += 1
-        for kind in SURPRISES:
+        for kind in TUPLE_KINDS if settings.distractor.count else SURPRISES:
             allowed = surprise_speeds(kind, settings)
             speed = 3 if 3 in allowed else allowed[0]
             for i in range(args.tuples):
                 for spec in sample_surprise_tuple(pool, settings, "validate", i, args.seed, kind, 6, speed).specs():
-                    validator.add(position, spec, pool.sprite(spec.digit_index))
+                    validator.add(position, spec, scene_sprites(spec, pool.sprite))
                     position += 1
         print(f"validating {position} stream sequences (split {args.split})\n")
         report = validator.finish()

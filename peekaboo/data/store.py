@@ -7,7 +7,8 @@ A dataset folder holds:
 - metadata.parquet: one row per sequence (spec fields, summary counts, and frame checksums);
 - info.yaml: format version, colors, thresholds, and how the set was built.
 Frames are not stored: rendering is exact and takes about a millisecond per sequence, and the checksums prove that
-the frames rendered today are the frames rendered when the set was written.
+the frames rendered today are the frames rendered when the set was written. A set of scenes with a second digit (step
+4.2) also stores that digit's truth (truth.npz keys other_*) and sprite; the v1 sets read as before.
 """
 
 import json
@@ -24,12 +25,13 @@ from torch.utils.data import Dataset
 
 from peekaboo import __version__
 from peekaboo.config import load_config, save_config
-from peekaboo.data.dataset import TRUTH_KEYS, make_item, truth_arrays
+from peekaboo.data.dataset import OTHER_TRUTH_KEYS, TRUTH_KEYS, make_item, truth_arrays
 from peekaboo.data.mnist_pool import DigitPool
 from peekaboo.data.occluder import VisibilityThresholds
-from peekaboo.data.render import RenderSettings, compose_observed, render_amodal
+from peekaboo.data.render import RenderSettings, compose_observed, render_amodal, render_other
+from peekaboo.data.scene import digit_gaps, scene_sprites
 from peekaboo.data.spec import SequenceSpec
-from peekaboo.data.truth import compute_truth, sequence_summary
+from peekaboo.data.truth import compute_other_truth, compute_truth, other_summary, sequence_summary
 
 FORMAT_VERSION = 1
 
@@ -52,22 +54,31 @@ def write_dataset(directory: str | Path, specs: list[SequenceSpec], pool: DigitP
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
 
-    rows, truths = [], {key: [] for key in TRUTH_KEYS}
+    if len({spec.has_other for spec in specs}) > 1:
+        raise ValueError("A dataset holds scenes with one digit or scenes with two, not both.")
+    keys = TRUTH_KEYS + (OTHER_TRUTH_KEYS if specs[0].has_other else ())
+    rows, truths = [], {key: [] for key in keys}
     with open(staging / "specs.jsonl", "w", encoding="utf-8") as handle:
         for spec in specs:
             handle.write(json.dumps(spec.to_dict()) + "\n")
-            sprite = pool.sprite(spec.digit_index)
-            amodal = render_amodal(spec, sprite)
-            truth = compute_truth(spec, sprite, thresholds)
-            for key, value in truth_arrays(truth).items():
+            scene = scene_sprites(spec, pool.sprite)
+            amodal, other = render_amodal(spec, scene), render_other(spec, scene)
+            truth = compute_truth(spec, scene, thresholds)
+            other_truth = compute_other_truth(spec, scene, thresholds)
+            for key, value in truth_arrays(truth, other_truth).items():
                 truths[key].append(value)
             row = spec.metadata()
             row.update(sequence_summary(truth))
+            if other_truth is not None:
+                row.update(other_summary(truth, other_truth))
+                row["digit_min_gap"] = int(digit_gaps(spec, scene).min())
             row["amodal_crc32"] = frames_checksum(amodal)
-            row["observed_crc32"] = frames_checksum(compose_observed(amodal, spec, render_settings))
+            row["observed_crc32"] = frames_checksum(compose_observed(amodal, spec, render_settings, other))
             rows.append(row)
 
-    digits = np.array(sorted({spec.digit_index for spec in specs}), dtype=np.int64)
+    used = {spec.digit_index for spec in specs} | {spec.other_digit_index for spec in specs if spec.has_other}
+    used |= {spec.switch_digit_index for spec in specs if spec.has_switch}
+    digits = np.array(sorted(used), dtype=np.int64)
     np.savez(staging / "sprites.npz", digit_index=digits, sprites=pool.sprites[digits], heights=pool.heights[digits],
              widths=pool.widths[digits], centroids=pool.centroids[digits], mnist_indices=pool.mnist_indices[digits],
              labels=pool.labels[digits])
@@ -102,7 +113,7 @@ class StoredDataset(Dataset):
             self.sprites = {int(d): data["sprites"][i, :data["heights"][i], :data["widths"][i]].copy()
                             for i, d in enumerate(data["digit_index"])}
         with np.load(self.directory / "truth.npz") as data:
-            self.truth = {key: data[key] for key in TRUTH_KEYS}
+            self.truth = {key: data[key] for key in TRUTH_KEYS + OTHER_TRUTH_KEYS if key in data.files}
         self.metadata = pd.read_parquet(self.directory / "metadata.parquet")
         render = self.info["render"]
         self.render_settings = render_settings or RenderSettings(digit_rgb=tuple(render["digit_rgb"]),
@@ -117,14 +128,16 @@ class StoredDataset(Dataset):
     def __getitem__(self, i: int) -> dict[str, torch.Tensor]:
         """Render sequence i and attach its stored ground truth."""
         spec = self.specs[i]
-        amodal = render_amodal(spec, self.sprites[spec.digit_index])
+        scene = scene_sprites(spec, self.sprites.__getitem__)
         truth = {key: values[i] for key, values in self.truth.items()}
-        return make_item(spec, amodal, self.render_settings, truth, self.include_amodal, self.include_unblacked)
+        return make_item(spec, render_amodal(spec, scene), self.render_settings, truth, self.include_amodal,
+                         self.include_unblacked, render_other(spec, scene))
 
     def verify(self, i: int) -> bool:
         """Check that sequence i renders to exactly the frames it had when the dataset was written."""
         spec = self.specs[i]
-        amodal = render_amodal(spec, self.sprites[spec.digit_index])
+        scene = scene_sprites(spec, self.sprites.__getitem__)
+        amodal = render_amodal(spec, scene)
+        observed = compose_observed(amodal, spec, self.render_settings, render_other(spec, scene))
         row = self.metadata.iloc[i]
-        return (frames_checksum(amodal) == row["amodal_crc32"]
-                and frames_checksum(compose_observed(amodal, spec, self.render_settings)) == row["observed_crc32"])
+        return frames_checksum(amodal) == row["amodal_crc32"] and frames_checksum(observed) == row["observed_crc32"]

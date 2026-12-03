@@ -1,0 +1,32 @@
+# Step 4.2: PredNet 5 layers trained on the v2 data, where every scene holds a second digit
+# (configs/data/base_v2.yaml). Everything else is the sweep config of PredNet 5 layers (sweep_prednet5l.yaml): the
+# same mix of conditions, no blackouts in training (decided after step 4.1: one change at a time against v1), the
+# same steps, learning rate, digit weight (the visible pixels of both digits count 10 times), and clip; validation on
+# val_v2. About 7 h 30 on an Apple M5.
+# Paths are relative to the project root.
+name: v2_prednet5l
+model: configs/models/prednet_5l.yaml
+data: configs/data/base_v2.yaml
+
+train:
+  steps: 15000         # 240,000 new sequences of the training mix
+  batch_size: 16
+  seq_len: 40          # whole sequences, as in the evaluation
+  workers: 4
+  seed: 0              # seeds 0, 1, and 2, as PredNet 5 layers in v1
+  log_every: 100
+
+optimizer:
+  lr: 0.001            # Adam, as in Lotter et al.
+  lr_drop_at: 0.66667  # divided by 10 from step 10000 on
+  lr_drop_factor: 0.1
+  grad_clip: 1.0
+
+loss:
+  digit_weight: 10     # visible digit pixels of the target frames count 10 times in the L1 loss
+
+validation:
+  data: val_v2
+  every: 500           # 31 validations; last.pt is saved at each one
+  sequences: null      # the whole set, 1000 sequences
+  batch_size: 16

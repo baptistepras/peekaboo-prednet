@@ -1,4 +1,9 @@
-"""Render sequences of every condition and two surprises, check pixels against the exact ground truth, save a preview."""
+"""Render sequences of every condition and two surprises, check pixels against the exact ground truth, save a preview.
+
+With a generator config that has a second digit (configs/data/base_v2.yaml, step 4.2), the check covers that digit
+too and the tuples of the swap and count kinds, and the preview adds the both_hidden condition, a swap, and a count:
+the second digit's true center is an x (yellow, magenta when hidden), and it is yellow in the amodal strips.
+"""
 
 import argparse
 import sys
@@ -11,12 +16,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from peekaboo.config import load_config
-from peekaboo.data.conditions import CONDITIONS, GeneratorSettings, sample_spec
+from peekaboo.data.conditions import CONDITIONS, TWO_DIGIT_CONDITIONS, GeneratorSettings, sample_spec
 from peekaboo.data.mnist_pool import build_digit_pool
 from peekaboo.data.occluder import STATE_OCCLUDED
 from peekaboo.data.render import RenderedSequence, RenderSettings, measure_from_pixels, render_sequence
+from peekaboo.data.scene import scene_sprites
 from peekaboo.data.spec import SequenceSpec
-from peekaboo.data.splicing import SURPRISES, sample_surprise_tuple, surprise_speeds
+from peekaboo.data.splicing import SURPRISES, TWO_DIGIT_SURPRISES, sample_surprise_tuple, surprise_speeds
 from peekaboo.data.truth import STATE_BLACKOUT, sequence_summary
 from peekaboo.paths import CONFIGS_DIR, FIGURES_DIR
 
@@ -61,26 +67,34 @@ def main() -> int:
 
     def render(spec: SequenceSpec) -> RenderedSequence:
         """Render one spec with the configured colors."""
-        return render_sequence(spec, pool.sprite(spec.digit_index), render_settings, thresholds)
+        return render_sequence(spec, scene_sprites(spec, pool.sprite), render_settings, thresholds)
 
+    two_digits = bool(settings.distractor.count)
+    conditions = CONDITIONS + (TWO_DIGIT_CONDITIONS if two_digits else ())
+    kinds = SURPRISES + (TWO_DIGIT_SURPRISES if two_digits else ())
     # 1. consistency of pixels and exact truth, on the training mix, blackouts, and all surprise tuples
     specs = [sample_spec(pool, settings, "preview_mix", i, args.seed) for i in range(args.n)]
     specs += [sample_spec(pool, settings, "preview_blackout", i, args.seed, condition="blackout") for i in range(50)]
-    for kind in SURPRISES:
+    if two_digits:
+        specs += [sample_spec(pool, settings, "preview_both", i, args.seed, condition="both_hidden", k=6, speed=3)
+                  for i in range(50)]
+    for kind in kinds:
         allowed = surprise_speeds(kind, settings)
         speed = 3 if 3 in allowed else allowed[0]
         for i in range(10):
             specs += sample_surprise_tuple(pool, settings, "preview_tuple", i, args.seed, kind, 6, speed).specs()
-    errors = {"visible_fraction": 0.0, "center": 0.0, "modal_center": 0.0}
+    keys = ("visible_fraction", "center", "modal_center")
+    errors = {f"{prefix}{key}": 0.0 for prefix in ("", "other_")[:1 + two_digits] for key in keys}
     k_mismatch, window_intrusions, other_occ, occlusion_count = 0, 0, 0, 0
     for spec in specs:
         r = render(spec)
         measured = measure_from_pixels(r)
         for key in errors:
-            errors[key] = max(errors[key], max_error(measured[key], getattr(r.truth, key)))
+            truth, name = (r.other_truth, key[6:]) if key.startswith("other_") else (r.truth, key)
+            errors[key] = max(errors[key], max_error(measured[key], getattr(truth, name)))
         summary = sequence_summary(r.truth)
         window_intrusions += summary["other_frames_in_window"] > 0
-        if spec.condition in ("occlusion", "hidden_bounce") and spec.tuple_role == "none":
+        if spec.condition in ("occlusion", "hidden_bounce", "both_hidden") and spec.tuple_role == "none":
             k_mismatch += summary["measured_k"] != spec.k_target
         if spec.condition == "occlusion" and spec.tuple_role == "none":
             occlusion_count += 1
@@ -94,8 +108,8 @@ def main() -> int:
           f"(labeled as 'other' episodes in the ground truth)")
 
     # 2. preview: one sequence per condition and two surprises, observed and amodal strips
-    examples = [(f"{c}", sample_spec(pool, settings, "preview", 0, args.seed, condition=c)) for c in CONDITIONS]
-    for kind in ("direction", "vanish"):
+    examples = [(f"{c}", sample_spec(pool, settings, "preview", 0, args.seed, condition=c)) for c in conditions]
+    for kind in ("direction", "vanish") + (TWO_DIGIT_SURPRISES if two_digits else ()):
         t = sample_surprise_tuple(pool, settings, "preview", 0, args.seed, kind, 6, 3)
         examples.append((f"surprise {kind} (impossible AB)", t.impossible_ab))
     frames = np.arange(0, settings.crossing.seq_len, args.step)
@@ -104,6 +118,8 @@ def main() -> int:
         r = render(spec)
         w = spec.frame_width + GAP
         amodal_rgb = np.repeat(r.amodal[frames][..., None], 3, axis=3)
+        if r.other_amodal is not None:  # the second digit in yellow
+            amodal_rgb[..., :2] = np.maximum(amodal_rgb[..., :2], r.other_amodal[frames][..., None])
         for sub, (image, label) in enumerate(((strip(r.observed[frames]), "observed"),
                                               (strip(amodal_rgb), "amodal"))):
             ax = axes[2 * row + sub, 0]
@@ -122,6 +138,11 @@ def main() -> int:
                         continue
                     hidden = r.truth.state[t] in (STATE_OCCLUDED, STATE_BLACKOUT)
                     ax.plot(i * w + cx, cy, "+", color="cyan" if hidden else "white", ms=5, mew=1)
+                if r.other_truth is not None:
+                    for i, t in enumerate(frames):
+                        oy, ox = r.other_truth.center[t]
+                        hidden = r.other_truth.state[t] in (STATE_OCCLUDED, STATE_BLACKOUT)
+                        ax.plot(i * w + ox, oy, "x", color="magenta" if hidden else "yellow", ms=4, mew=1)
     fig.tight_layout()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(args.out, dpi=110)

@@ -15,6 +15,7 @@ import torch
 from peekaboo.data.dataset import CONDITION_NAMES, prepare_batch
 from peekaboo.data.occluder import VisibilityThresholds
 from peekaboo.data.render import render_sequence
+from peekaboo.data.scene import scene_sprites
 from peekaboo.data.splicing import SURPRISES
 from peekaboo.data.store import StoredDataset
 from peekaboo.device import describe_device, get_device
@@ -95,7 +96,8 @@ def main() -> int:
     renders, labels, saved = [], [], []
     for i, index in enumerate(picks):
         spec = dataset.specs[index]
-        rendered = render_sequence(spec, dataset.sprites[spec.digit_index], dataset.render_settings, thresholds)
+        rendered = render_sequence(spec, scene_sprites(spec, dataset.sprites.__getitem__), dataset.render_settings,
+                                   thresholds)
         renders.append(rendered)
         role = f" {spec.tuple_role} ({spec.surprise_type})" if spec.tuple_role != "none" else ""
         print(f"#{index}{role}: {describe(spec)}")
